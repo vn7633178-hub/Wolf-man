@@ -1,0 +1,625 @@
+--[[
+	BIẾN HÌNH - LocalScript (Roblox)
+	Đặt tại: StarterPlayer > StarterPlayerScripts
+	Cao 1m8 (quy ước 1 stud = 0.28 m)
+	Điện thoại: nút BIẾN HÌNH nằm trên nút nhảy, kèm nút CHẠY và NGỒI
+	Máy tính:   T = biến hình, LeftShift = bật/tắt chạy, C = ngồi, Space = nhảy
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+---------------------------------------------------------------- CẤU HÌNH
+local WALK_SPEED = 9
+local RUN_SPEED = 20
+local RUN_THRESHOLD = 12 -- nhanh hơn mức này thì dùng hoạt ảnh chạy
+
+local HEIGHT = 1.8 / 0.28          -- khoảng 6.43 studs
+local DESIGN_HEIGHT = 6.43         -- chiều cao của bản thiết kế bên dưới
+local S = HEIGHT / DESIGN_HEIGHT
+
+local SKIN  = Color3.fromRGB(224, 172, 135)
+local HAIR  = Color3.fromRGB(38, 27, 20)
+local SHIRT = Color3.fromRGB(35, 37, 42)
+local PANTS = Color3.fromRGB(45, 62, 92)
+local SHOE  = Color3.fromRGB(25, 25, 25)
+local SOLE  = Color3.fromRGB(215, 215, 215)
+local WHITE = Color3.fromRGB(245, 245, 245)
+local EYE   = Color3.fromRGB(60, 38, 22)
+local LIP   = Color3.fromRGB(170, 105, 95)
+
+---------------------------------------------------------------- TRẠNG THÁI
+local rig                    -- dữ liệu model đang dùng (nil = chưa biến hình)
+local runOn, sitting = false, false
+local saved = {}             -- tốc độ gốc, độ trong suốt gốc
+
+---------------------------------------------------------------- DỰNG MODEL
+-- Toạ độ thiết kế: lòng bàn chân ở y = 0, mặt hướng về -Z, bên phải là +X
+local function buildRig(character, hrp, humanoid)
+	local model = Instance.new("Model")
+	model.Name = "TransformModel"
+
+	local pos = {}      -- vị trí thiết kế của từng part
+	local joints = {}   -- các khớp cử động được
+
+	local function part(name, size, center, color, material, shape)
+		local p = Instance.new("Part")
+		p.Name = "T_" .. name -- tiền tố để Animator mặc định không đụng vào
+		p.Size = size * S
+		p.Color = color
+		p.Material = material or Enum.Material.SmoothPlastic
+		if shape then p.Shape = shape end
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+		p.Massless = true
+		p.TopSurface = Enum.SurfaceType.Smooth
+		p.BottomSurface = Enum.SurfaceType.Smooth
+		p.CFrame = hrp.CFrame
+		p.Parent = model
+		pos[p] = center * S
+		return p
+	end
+
+	-- gắn cố định một chi tiết vào part cha, rot = góc xoay (độ)
+	local function deco(parent, name, size, center, color, rot, material, shape)
+		local p = part(name, size, center, color, material, shape)
+		local w = Instance.new("Weld")
+		w.Part0 = parent
+		w.Part1 = p
+		local cf = CFrame.new(pos[p] - pos[parent])
+		if rot then
+			cf = cf * CFrame.Angles(math.rad(rot.X), math.rad(rot.Y), math.rad(rot.Z))
+		end
+		w.C0 = cf
+		w.Parent = p
+		return p
+	end
+
+	local function joint(key, parent, child, jointPos)
+		local m = Instance.new("Motor6D")
+		m.Name = "T_" .. key
+		m.Part0 = parent
+		m.Part1 = child
+		m.C0 = CFrame.new(jointPos * S - pos[parent])
+		m.C1 = CFrame.new(jointPos * S - pos[child])
+		m.Parent = parent
+		joints[key] = { motor = m, base = m.C0, cur = Vector3.zero }
+	end
+
+	local V = Vector3.new
+	local Fabric = Enum.Material.Fabric
+	local Ball = Enum.PartType.Ball
+
+	-- Hông (gốc của model)
+	local pelvis = part("Pelvis", V(1.15, 0.55, 0.65), V(0, 3.25, 0), PANTS, Fabric)
+	deco(pelvis, "Belt", V(1.18, 0.1, 0.68), V(0, 3.52, 0), SHOE)
+
+	-- Bụng, ngực, cổ
+	local waist = part("Waist", V(1.1, 0.65, 0.6), V(0, 3.82, 0), SHIRT, Fabric)
+	joint("Waist", pelvis, waist, V(0, 3.5, 0))
+	local chest = deco(waist, "Chest", V(1.5, 1.1, 0.75), V(0, 4.65, 0), SHIRT, nil, Fabric)
+	deco(chest, "Neck", V(0.4, 0.3, 0.4), V(0, 5.3, 0), SKIN)
+
+	-- Đầu
+	local head = part("Head", V(0.85, 0.9, 0.85), V(0, 5.85, 0), SKIN)
+	joint("Neck", chest, head, V(0, 5.4, 0))
+
+	-- Mặt
+	for _, side in ipairs({ -1, 1 }) do
+		deco(head, "EyeWhite", V(0.18, 0.09, 0.03), V(0.19 * side, 5.95, -0.43), WHITE)
+		deco(head, "Iris", V(0.08, 0.08, 0.03), V(0.19 * side, 5.95, -0.445), EYE)
+		deco(head, "Brow", V(0.23, 0.05, 0.04), V(0.2 * side, 6.07, -0.44), HAIR, V(0, 0, 6 * side))
+		deco(head, "Ear", V(0.08, 0.24, 0.18), V(0.46 * side, 5.87, 0.02), SKIN)
+	end
+	deco(head, "Nose", V(0.13, 0.22, 0.12), V(0, 5.82, -0.47), SKIN)
+	deco(head, "Mouth", V(0.24, 0.035, 0.03), V(0, 5.61, -0.435), LIP)
+
+	-- Râu Balbo: ria tách rời, chòm dưới môi, râu cằm, không có tóc mai
+	for _, side in ipairs({ -1, 1 }) do
+		deco(head, "Mustache", V(0.19, 0.065, 0.05), V(0.095 * side, 5.68, -0.45), HAIR, V(0, 0, -13 * side))
+		deco(head, "JawBeard", V(0.19, 0.09, 0.05), V(0.29 * side, 5.505, -0.44), HAIR, V(0, 0, 24 * side))
+	end
+	deco(head, "SoulPatch", V(0.09, 0.1, 0.04), V(0, 5.545, -0.445), HAIR)
+	deco(head, "ChinBeard", V(0.44, 0.13, 0.08), V(0, 5.455, -0.435), HAIR)
+	deco(head, "UnderChin", V(0.46, 0.05, 0.22), V(0, 5.39, -0.34), HAIR)
+
+	-- Tóc kiểu Robert Downey: hai bên ngắn, đỉnh phồng, vuốt lệch
+	deco(head, "HairBack", V(0.9, 0.65, 0.08), V(0, 5.98, 0.445), HAIR)
+	deco(head, "HairTop", V(0.9, 0.1, 0.9), V(0, 6.31, 0.01), HAIR)
+	for _, side in ipairs({ -1, 1 }) do
+		deco(head, "HairSide", V(0.06, 0.32, 0.62), V(0.445 * side, 6.14, 0.12), HAIR)
+	end
+	for i = -2, 2 do
+		deco(head, "Quiff", V(0.19, 0.11, 0.6), V(i * 0.17, 6.35 + (i < 0 and 0.015 or 0), -0.08),
+			HAIR, V(7, -16, i * -4))
+	end
+	deco(head, "Tuft", V(0.45, 0.13, 0.18), V(-0.1, 6.35, -0.39), HAIR, V(16, -12, 8))
+
+	-- Tay và chân
+	for _, d in ipairs({ { "R", 1 }, { "L", -1 } }) do
+		local n, side = d[1], d[2]
+
+		-- cánh tay
+		local ax = 0.99 * side
+		local upper = part(n .. "UpperArm", V(0.45, 1.15, 0.48), V(ax, 4.52, 0), SKIN)
+		joint(n .. "Shoulder", chest, upper, V(ax, 4.98, 0))
+		deco(upper, "Sleeve", V(0.5, 0.65, 0.53), V(ax, 4.82, 0), SHIRT, nil, Fabric)
+		deco(upper, "ElbowBall", V(0.4, 0.4, 0.4), V(ax, 3.95, 0), SKIN, nil, nil, Ball)
+
+		local lower = part(n .. "LowerArm", V(0.39, 1.0, 0.41), V(ax, 3.45, 0), SKIN)
+		joint(n .. "Elbow", upper, lower, V(ax, 3.95, 0))
+
+		local hand = part(n .. "Hand", V(0.2, 0.36, 0.4), V(ax, 2.77, 0), SKIN)
+		joint(n .. "Wrist", lower, hand, V(ax, 2.95, 0))
+		for f = 0, 3 do
+			deco(hand, "Finger", V(0.15, 0.25, 0.085), V(ax, 2.47, -0.148 + f * 0.099), SKIN)
+		end
+		deco(hand, "Thumb", V(0.11, 0.26, 0.11), V(ax - 0.1 * side, 2.73, -0.22), SKIN, V(22, 0, 0))
+
+		-- chân
+		local lx = 0.33 * side
+		local thigh = part(n .. "Thigh", V(0.56, 1.45, 0.6), V(lx, 2.42, 0), PANTS, Fabric)
+		joint(n .. "Hip", pelvis, thigh, V(lx, 3.15, 0))
+		deco(thigh, "KneeBall", V(0.5, 0.5, 0.5), V(lx, 1.7, 0), PANTS, nil, Fabric, Ball)
+
+		local shin = part(n .. "Shin", V(0.48, 1.35, 0.52), V(lx, 1.03, 0), PANTS, Fabric)
+		joint(n .. "Knee", thigh, shin, V(lx, 1.7, 0))
+
+		local foot = part(n .. "Foot", V(0.52, 0.27, 0.9), V(lx, 0.215, -0.17), SHOE)
+		joint(n .. "Ankle", shin, foot, V(lx, 0.35, 0))
+		deco(foot, "Sole", V(0.55, 0.09, 0.95), V(lx, 0.045, -0.17), SOLE)
+	end
+
+	-- Nối hông vào HumanoidRootPart sao cho chân chạm đất
+	local footOffset
+	if humanoid.RigType == Enum.HumanoidRigType.R15 then
+		footOffset = hrp.Size.Y / 2 + humanoid.HipHeight
+	else
+		footOffset = hrp.Size.Y / 2 + 2 + humanoid.HipHeight
+	end
+	local standY = -footOffset + 3.25 * S
+
+	local rootMotor = Instance.new("Motor6D")
+	rootMotor.Name = "T_Root"
+	rootMotor.Part0 = hrp
+	rootMotor.Part1 = pelvis
+	rootMotor.C0 = CFrame.new(0, standY, 0)
+	rootMotor.Parent = pelvis
+
+	model.PrimaryPart = pelvis
+	model.Parent = character
+
+	return {
+		model = model, joints = joints, root = rootMotor,
+		standY = standY, footOffset = footOffset,
+		rootY = standY, rootPitch = 0, phase = 0, time = 0,
+		character = character, humanoid = humanoid, hrp = hrp,
+	}
+end
+
+
+---------------------------------------------------------------- ẨN / HIỆN NHÂN VẬT GỐC
+local function hideOriginal()
+	for _, obj in ipairs(rig.character:GetDescendants()) do
+		if not obj:IsDescendantOf(rig.model) then
+			if obj:IsA("BasePart") then
+				obj.LocalTransparencyModifier = 1
+			elseif obj:IsA("Decal") then
+				if saved[obj] == nil then saved[obj] = obj.Transparency end
+				obj.Transparency = 1
+			end
+		end
+	end
+end
+
+local function showOriginal(character)
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			obj.LocalTransparencyModifier = 0
+		elseif obj:IsA("Decal") and saved[obj] ~= nil then
+			obj.Transparency = saved[obj]
+		end
+	end
+end
+
+---------------------------------------------------------------- GIAO DIỆN
+local gui = Instance.new("ScreenGui")
+gui.Name = "TransformGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 10
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local function makeButton(text, color)
+	local b = Instance.new("TextButton")
+	b.Text = text
+	b.Font = Enum.Font.GothamBold
+	b.TextScaled = true
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.BackgroundColor3 = color
+	b.BackgroundTransparency = 0.2
+	b.Parent = gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = b
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0.1, 0)
+	pad.PaddingRight = UDim.new(0.1, 0)
+	pad.PaddingTop = UDim.new(0.25, 0)
+	pad.PaddingBottom = UDim.new(0.25, 0)
+	pad.Parent = b
+	return b
+end
+
+local OFF = Color3.fromRGB(45, 45, 55)
+local ON = Color3.fromRGB(30, 140, 90)
+local transformBtn = makeButton("BIẾN HÌNH", Color3.fromRGB(190, 40, 40))
+local runBtn = makeButton("CHẠY", OFF)
+local sitBtn = makeButton("NGỒI", OFF)
+runBtn.Visible, sitBtn.Visible = false, false
+
+local function layoutButtons()
+	local touchGui = playerGui:FindFirstChild("TouchGui")
+	local frame = touchGui and touchGui:FindFirstChild("TouchControlFrame")
+	local jump = frame and frame:FindFirstChild("JumpButton")
+
+	local size, x, y
+	if jump and jump.AbsoluteSize.X > 0 then
+		size = math.max(56, jump.AbsoluteSize.X * 0.8)
+		local rel = jump.AbsolutePosition - gui.AbsolutePosition
+		x = rel.X + (jump.AbsoluteSize.X - size) / 2
+		y = rel.Y - size - 12
+	else -- máy tính: góc dưới bên phải
+		size = 72
+		x = gui.AbsoluteSize.X - size - 30
+		y = gui.AbsoluteSize.Y - size - 130
+	end
+
+	transformBtn.Size = UDim2.fromOffset(size, size)
+	transformBtn.Position = UDim2.fromOffset(x, y)
+	runBtn.Size = UDim2.fromOffset(size, size)
+	runBtn.Position = UDim2.fromOffset(x - size - 10, y)
+	sitBtn.Size = UDim2.fromOffset(size, size)
+	sitBtn.Position = UDim2.fromOffset(x - (size + 10) * 2, y)
+end
+
+---------------------------------------------------------------- ĐIỀU KHIỂN
+local function applySpeed()
+	if not rig then return end
+	local speed = sitting and 0 or (runOn and RUN_SPEED or WALK_SPEED)
+	rig.humanoid.WalkSpeed = speed
+	runBtn.BackgroundColor3 = runOn and ON or OFF
+	sitBtn.BackgroundColor3 = sitting and ON or OFF
+	sitBtn.Text = sitting and "ĐỨNG" or "NGỒI"
+end
+
+local function revert()
+	if not rig then return end
+	local old = rig
+	rig = nil
+	RunService:UnbindFromRenderStep("TransformAnim")
+	old.model:Destroy()
+	showOriginal(old.character)
+	if old.humanoid.Parent then
+		old.humanoid.WalkSpeed = saved.walkSpeed or 16
+	end
+	saved = {}
+	runOn, sitting = false, false
+	runBtn.Visible, sitBtn.Visible = false, false
+	transformBtn.Text = "BIẾN HÌNH"
+end
+
+
+---------------------------------------------------------------- HOẠT ẢNH
+local V = Vector3.new
+
+local function lerpAngle(a, b, t)
+	local diff = (b - a + 180) % 360 - 180
+	return a + diff * t
+end
+
+-- Trả về: góc các khớp (độ), độ cao hông, góc nghiêng thân, tốc độ chuyển tư thế
+local function computePose(dt)
+	local hum, hrp = rig.humanoid, rig.hrp
+	local vel = hrp.AssemblyLinearVelocity
+	local flat = Vector3.new(vel.X, 0, vel.Z).Magnitude
+	local state = hum:GetState()
+	rig.time += dt
+	local t = rig.time
+
+	local P = {}
+	local rootY, pitch, rate = rig.standY, 0, 12
+
+	local function arm(n, x, z, elbow)
+		P[n .. "Shoulder"] = V(x, 0, z)
+		P[n .. "Elbow"] = V(elbow, 0, 0)
+	end
+	local function leg(n, x, knee, ankle)
+		P[n .. "Hip"] = V(x, 0, 0)
+		P[n .. "Knee"] = V(knee, 0, 0)
+		P[n .. "Ankle"] = V(ankle or 0, 0, 0)
+	end
+	P.RWrist, P.LWrist = V(0, 0, 0), V(0, 0, 0)
+
+	if hum.SeatPart then
+		-- NGỒI GHẾ
+		local seat = hum.SeatPart
+		local seatTop = seat.Position + Vector3.new(0, seat.Size.Y / 2, 0)
+		rootY = hrp.CFrame:PointToObjectSpace(seatTop).Y + 0.32 * S
+		leg("R", 88, -85, 0)
+		leg("L", 88, -85, 0)
+		arm("R", 28, 6, 45)
+		arm("L", 28, -6, 45)
+		P.Waist = V(3, 0, 0)
+		P.Neck = V(-2, 0, 0)
+
+	elseif state == Enum.HumanoidStateType.Swimming then
+		-- BƠI
+		if vel.Magnitude > 1.5 then
+			rig.phase += dt * 5
+			local p = rig.phase
+			local deg = math.deg(p)
+			pitch, rootY = -75, 0
+			-- bơi sải: hai tay quay lệch nhau nửa vòng
+			arm("R", -deg % 360, 12, 20 + 20 * math.max(0, math.sin(p)))
+			arm("L", (-deg + 180) % 360, -12, 20 + 20 * math.max(0, -math.sin(p)))
+			leg("R", 22 * math.sin(p * 2), -18, -35)
+			leg("L", -22 * math.sin(p * 2), -18, -35)
+			P.Waist = V(0, 0, 0)
+			P.Neck = V(50, 0, 0)
+			rate = 18
+		else
+			-- đứng nước
+			local s = math.sin(t * 3)
+			pitch, rootY = -8, 0
+			arm("R", 35 + 12 * s, 50 + 15 * s, 40)
+			arm("L", 35 + 12 * s, -(50 + 15 * s), 40)
+			leg("R", 25 + 25 * s, -45, -20)
+			leg("L", 25 - 25 * s, -45, -20)
+			P.Waist = V(0, 0, 0)
+			P.Neck = V(6, 0, 0)
+		end
+
+	elseif sitting then
+		-- NGỒI BỆT DƯỚI ĐẤT
+		local breathe = math.sin(t * 2)
+		rootY = -rig.footOffset + 0.36 * S
+		leg("R", 82, -4, 10)
+		leg("L", 105, -50, -20)
+		arm("R", -35, 18, 8)
+		arm("L", -35, -18, 8)
+		P.Waist = V(8 + breathe, 0, 0)
+		P.Neck = V(-6, math.sin(t * 0.6) * 12, 0)
+		rate = 8
+
+	elseif state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall then
+		-- NHẢY / RƠI
+		if vel.Y > 2 then
+			arm("R", 75, 18, 55)
+			arm("L", -35, -18, 40)
+			leg("R", 55, -85, -15)
+			leg("L", -8, -30, -30)
+			P.Waist = V(-8, 0, 0)
+			P.Neck = V(5, 0, 0)
+		else
+			local s = math.sin(t * 9) * 6
+			arm("R", 20 + s, 65, 25)
+			arm("L", 20 - s, -65, 25)
+			leg("R", 28, -40, 5)
+			leg("L", 8, -22, 5)
+			P.Waist = V(-4, 0, 0)
+			P.Neck = V(-8, 0, 0)
+		end
+
+	elseif state == Enum.HumanoidStateType.Climbing then
+		-- LEO THANG
+		rig.phase += dt * vel.Y * 0.9
+		local s = math.sin(rig.phase)
+		arm("R", 135 + 35 * s, 5, 35)
+		arm("L", 135 - 35 * s, -5, 35)
+		leg("R", 45 - 35 * s, -70 + 30 * s, 0)
+		leg("L", 45 + 35 * s, -70 - 30 * s, 0)
+		P.Waist = V(0, 0, 0)
+		P.Neck = V(12, 0, 0)
+
+	elseif flat > RUN_THRESHOLD then
+		-- CHẠY
+		rig.phase += dt * flat * 0.55
+		local s, c = math.sin(rig.phase), math.cos(rig.phase)
+		leg("R", 8 + 52 * s, -15 - 90 * math.max(0, c), 8 * s)
+		leg("L", 8 - 52 * s, -15 - 90 * math.max(0, -c), -8 * s)
+		arm("R", -55 * s, 8, 85)
+		arm("L", 55 * s, -8, 85)
+		P.Waist = V(-13, 9 * s, 0)
+		P.Neck = V(9, -7 * s, 0)
+		rootY += (math.abs(c) * 0.22 - 0.12) * S
+		rate = 18
+
+	elseif flat > 0.5 then
+		-- ĐI BỘ
+		rig.phase += dt * flat * 0.75
+		local s, c = math.sin(rig.phase), math.cos(rig.phase)
+		leg("R", 30 * s, -5 - 50 * math.max(0, c), 8 * s)
+		leg("L", -30 * s, -5 - 50 * math.max(0, -c), -8 * s)
+		arm("R", -25 * s, 5, 15 + 10 * math.max(0, -s))
+		arm("L", 25 * s, -5, 15 + 10 * math.max(0, s))
+		P.Waist = V(-3, 5 * s, 0)
+		P.Neck = V(2, -4 * s, 0)
+		rootY += (math.abs(c) * 0.09 - 0.06) * S
+		rate = 16
+
+	else
+		-- ĐỨNG YÊN (thở nhẹ)
+		local b = math.sin(t * 2)
+		leg("R", 0, 0, 0)
+		leg("L", 0, 0, 0)
+		arm("R", 2 * b, 5 + b, 8)
+		arm("L", 2 * b, -(5 + b), 8)
+		P.Waist = V(b * 1.2, 0, 0)
+		P.Neck = V(-b, math.sin(t * 0.5) * 6, 0)
+	end
+
+	return P, rootY, pitch, rate
+end
+
+local function animate(dt)
+	if not rig then return end
+	if not rig.hrp.Parent or rig.humanoid.Health <= 0 then
+		revert()
+		return
+	end
+
+	-- đang ngồi bệt mà đẩy cần di chuyển thì đứng dậy
+	if sitting and (rig.humanoid.MoveDirection.Magnitude > 0.1 or rig.humanoid.SeatPart) then
+		sitting = false
+		applySpeed()
+	end
+
+	hideOriginal()
+
+	local P, rootY, pitch, rate = computePose(dt)
+	local alpha = 1 - math.exp(-rate * dt)
+
+	for key, j in pairs(rig.joints) do
+		local target = P[key] or Vector3.zero
+		j.cur = Vector3.new(
+			lerpAngle(j.cur.X, target.X, alpha),
+			lerpAngle(j.cur.Y, target.Y, alpha),
+			lerpAngle(j.cur.Z, target.Z, alpha)
+		)
+		j.motor.C0 = j.base * CFrame.Angles(math.rad(j.cur.X), math.rad(j.cur.Y), math.rad(j.cur.Z))
+	end
+
+	rig.rootY += (rootY - rig.rootY) * alpha
+	rig.rootPitch += (pitch - rig.rootPitch) * alpha
+	rig.root.C0 = CFrame.new(0, rig.rootY, 0) * CFrame.Angles(math.rad(rig.rootPitch), 0, 0)
+end
+
+
+---------------------------------------------------------------- BIẾN HÌNH
+local function transform()
+	local character = player.Character
+	if not character then return end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not hrp or humanoid.Health <= 0 then return end
+
+	saved = { walkSpeed = humanoid.WalkSpeed }
+	rig = buildRig(character, hrp, humanoid)
+
+	-- hiệu ứng lóe sáng khi biến hình
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(120, 200, 255)
+	light.Brightness = 8
+	light.Range = 16
+	light.Parent = hrp
+	task.delay(0.35, function() light:Destroy() end)
+
+	runBtn.Visible, sitBtn.Visible = true, true
+	transformBtn.Text = "TRỞ LẠI"
+	applySpeed()
+	RunService:BindToRenderStep("TransformAnim", Enum.RenderPriority.Camera.Value + 1, animate)
+end
+
+local function toggleTransform()
+	if rig then revert() else transform() end
+end
+
+local function toggleRun()
+	if not rig then return end
+	runOn = not runOn
+	sitting = false
+	applySpeed()
+end
+
+local function toggleSit()
+	if not rig or rig.humanoid.SeatPart then return end
+	if not sitting then
+		-- chỉ cho ngồi khi đang đứng trên mặt đất
+		if rig.humanoid.FloorMaterial == Enum.Material.Air then return end
+	end
+	sitting = not sitting
+	applySpeed()
+end
+
+transformBtn.Activated:Connect(toggleTransform)
+runBtn.Activated:Connect(toggleRun)
+sitBtn.Activated:Connect(toggleSit)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.T then
+		toggleTransform()
+	elseif input.KeyCode == Enum.KeyCode.LeftShift then
+		toggleRun()
+	elseif input.KeyCode == Enum.KeyCode.C then
+		toggleSit()
+	end
+end)
+
+UserInputService.JumpRequest:Connect(function()
+	if sitting then
+		sitting = false
+		applySpeed()
+	end
+end)
+
+player.CharacterRemoving:Connect(revert)
+
+RunService.Heartbeat:Connect(layoutButtons)
+
+
+---------------------------------------------------------------- GIÁP THIÊN LANG
+-- Máy tính: G = mặc giáp, F = bay, Space/LeftControl = lên/xuống, Z X V B = chiêu
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+
+local FLY_SPEED = 60
+local SILVER = Color3.fromRGB(185, 195, 205)
+local TEAL = Color3.fromRGB(20, 105, 110)
+local GLOW = Color3.fromRGB(110, 255, 220)
+
+local armor       -- { parts, hidden, wings }
+local flight      -- { velocity, align, attachment }
+local action      -- tư thế đang tung chiêu { name, untilTime }
+local ready = {}  -- thời điểm hồi chiêu
+
+---------------- dựng giáp
+local function plate(base, size, offset, color, material, rot)
+	local p = Instance.new("Part")
+	p.Name = "T_Armor"
+	p.Size = size * S
+	p.Color = color
+	p.Material = material or Enum.Material.Metal
+	p.CanCollide, p.CanTouch, p.CanQuery, p.Massless = false, false, false, true
+	p.CFrame = base.CFrame
+	local w = Instance.new("Weld")
+	w.Part0, w.Part1 = base, p
+	rot = rot or Vector3.zero
+	w.C0 = CFrame.new(offset * S) * CFrame.Angles(math.rad(rot.X), math.rad(rot.Y), math.rad(rot.Z))
+	w.Parent = p
+	p.Parent = rig.model
+	table.insert(armor.parts, p)
+	return p
+end
+
+local function wearArmor()
+	armor = { parts = {}, hidden = {}, wings = {} }
+	local V = Vector3.new
+	local Neon = Enum.Material.Neon
+	local function find(name) return rig.model:FindFirstChild("T_" .. name) end
+	local head, chest = find("Head"), find("Chest")
+
+	-- giấu đầu và tóc để đội mũ
+	for _, p in ipairs(rig.model:GetChildren()) do
+		local w = p:FindFirstChildOfClass("Weld")
+		if p == head or (w and w.Part0 == head) then
+			armor.hidden[p] = p.Transparency
+			p.Transpa
